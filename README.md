@@ -11,6 +11,10 @@ An Apple-inspired personal productivity workspace built with HTML, CSS, JavaScri
 - Insights, notes, light/dark appearance and JSON backups
 - Authenticated Supabase workspace with automatic saving and conflict detection
 - Public Codeforces and GitHub profile statistics
+- Codeforces submission history, unique solves, rating history and difficulty distribution; refresh on login after 24 hours
+- Searchable Striver problem tracker with JSON import and revision statuses
+- Rolling 30-day productivity analytics
+- GitHub Actions syntax and deployment file validation
 
 ## Deploy
 
@@ -26,7 +30,7 @@ The included schema.sql documents the deployed balance_state table and ownership
 
 ## Current limitations
 
-Full Striver problem catalog, submission-level integrations and hierarchical goal rollups are not yet implemented. Cloud sync saves the whole workspace and stops on detected conflicts; export a backup before reloading or signing out if sync fails. Authentication and multi-device sync still require end-to-end browser testing. Existing local-only data is not automatically migrated; export it from the old deployment and restore after login.
+The Striver tracker requires an imported problem catalog; the complete official catalog is not bundled. Codeforces history is capped at 21,000 submissions per refresh and depends on browser access to the public API. Hierarchical goal rollups and comprehensive functional tests remain outstanding. Cloud sync saves the whole workspace and stops on detected conflicts; export a backup before reloading or signing out if sync fails. Authentication and multi-device sync still require end-to-end browser testing. Existing local-only data is not automatically migrated; export it from the old deployment and restore after login.
 
 ## Security
 
