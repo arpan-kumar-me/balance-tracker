@@ -7,16 +7,34 @@ let client,account=null,baseline=null,queued=false,busy=false,ready=false;
 const status=document.createElement('small');status.style.cssText='display:block;text-align:center;padding:8px';document.querySelector('header').after(status);
 function message(t){status.replaceChildren(document.createTextNode(t));if(/failed|conflict/i.test(t)){for(const [label,fn] of [['Retry',()=>{if(ready)queueCloud();else cloudDialog()}],['Export backup',()=>action('export')]]){const b=document.createElement('button');b.textContent=label;b.onclick=fn;status.append(b)}}}
 function queueCloud(){if(!ready)return;queued=true;void flushCloud()}
-async function flushCloud(){if(busy||!ready||!queued)return;busy=true;queued=false;try{
-const snapshot=JSON.stringify(s);
-const {data:remote,error:readError}=await client.from('balance_state').select('data').eq('user_id',account.id).maybeSingle();if(readError)throw Error('Read failed: '+readError.message);
-if(canonical(remote?.data??null)!==baseline){ready=false;message('Sync conflict — export your local backup before reloading cloud data.');return}
-const payload=JSON.parse(snapshot);
-let result=remote?await client.from('balance_state').update({data:payload}).eq('user_id',account.id).filter('data','eq',JSON.stringify(remote.data)).select('data'):await client.from('balance_state').insert({user_id:account.id,data:payload}).select('data');
-if(result.error)throw Error('Upload failed: '+result.error.message);if(!result.data?.length){ready=false;message('Sync conflict — export your local backup before reconnecting.');return}
-baseline=canonical(result.data[0].data);if(!queued)localStorage.removeItem('balance-pending');message('Saved to cloud · '+new Date().toLocaleTimeString('en-IN'));
-}catch(e){queued=true;message('Sync failed — '+e.message+' · Local copy retained; changes pending.')}finally{busy=false;if(queued&&ready)setTimeout(flushCloud,5000)}}
-async function loadCloud(user){ready=false;account=user;const {data,error}=await client.from('balance_state').select('data').eq('user_id',user.id).maybeSingle();if(error)throw error;baseline=canonical(data?.data??null);const local=localStorage.getItem('balance-v2');if(local&&localStorage.getItem('balance-owner')===user.id&&localStorage.getItem('balance-pending')==='yes'){localStorage.setItem('balance-recovery-'+user.id,local);message('Cloud loaded; previous pending copy preserved in recovery backup.');localStorage.removeItem('balance-pending')} s=data?.data?{...structuredClone(seed),...data.data}:structuredClone(seed);localStorage.setItem('balance-owner',user.id);localStorage.setItem('balance-v2',JSON.stringify(s));ready=true;$('#cancel').hidden=false;render();if(!s.cfStats||Date.now()-Date.parse(s.cfStats.updated)>86400000)void showCFActivity(true);document.querySelector('header').hidden=false;$('#app').hidden=false;$('#quick').hidden=false;message('Cloud connected');if(!data)queueCloud();if(!s.notes.length)addInboxSamples();if(!s.items.some(x=>x.type==='Research'&&x.status!=='Interest'))addResearchSamples()}
+async function flushCloud(){
+ if(busy||!ready||!queued)return;busy=true;queued=false;
+ try{
+ const payload=structuredClone(s);
+ const result=baseline===null?await client.from('balance_state').insert({user_id:account.id,data:payload}).select('revision'):await client.from('balance_state').update({data:payload}).eq('user_id',account.id).eq('revision',baseline).select('revision');
+ if(result.error)throw Error(result.error.message);
+ if(!result.data?.length){ready=false;localStorage.setItem('balance-recovery-'+account.id,JSON.stringify(s));message('Sync conflict — local changes backed up. Reload cloud copy to reconnect.');return}
+ baseline=result.data[0].revision;if(!queued)localStorage.removeItem('balance-pending');message('Cloud synced · '+new Date().toLocaleTimeString('en-IN'));
+ }catch(e){queued=true;message('Upload failed: '+e.message+' — local copy retained.')}finally{busy=false;if(queued&&ready)setTimeout(flushCloud,5000)}
+}
+async function loadCloud(user){
+ ready=false;account=user;
+ const {data:record,error}=await client.from('balance_state').select('data,revision').eq('user_id',user.id).maybeSingle();
+ if(error)throw Error('Cloud read failed: '+error.message);
+ baseline=record?.revision??null;
+ const local=localStorage.getItem('balance-v2');
+ if(local&&localStorage.getItem('balance-owner')===user.id&&localStorage.getItem('balance-pending')==='yes')localStorage.setItem('balance-recovery-'+user.id,local);
+ s=record?{...structuredClone(seed),...record.data}:structuredClone(seed);
+ localStorage.setItem('balance-owner',user.id);localStorage.setItem('balance-v2',JSON.stringify(s));localStorage.removeItem('balance-pending');
+ queued=false;ready=true;$('#cancel').hidden=false;
+ document.querySelector('header').hidden=false;$('#app').hidden=false;$('#quick').hidden=false;
+ message('Cloud connected · '+(s.semesters?.length||0)+' semester(s)');
+ try{render()}catch(e){message('Cloud loaded, interface failed: '+e.message);throw e}
+ if(!record)queueCloud();
+ if(!s.notes.length)addInboxSamples();
+ if(!s.items.some(x=>x.type==='Research'&&x.status!=='Interest'))addResearchSamples();
+ if(!s.cfStats||Date.now()-Date.parse(s.cfStats.updated)>86400000)void showCFActivity(true);
+}
 function cloudDialog(){if(account){edit('Cloud workspace',[],()=>{queueCloud()});$('#fields').insertAdjacentHTML('beforeend','<p>Changes sync automatically. Export a backup before switching devices if sync has failed.</p><button type="button" id="retryCloud">Reload cloud copy</button><button type="button" id="retryUpload">Retry upload</button><button type="button" id="backupNow">Export backup</button><button type="button" id="signout">Sign out</button>');$('#retryUpload').onclick=()=>{if(ready)queueCloud();else message('Sync conflict — export backup before reloading.')};$('#backupNow').onclick=()=>action('export');const recovery=localStorage.getItem('balance-recovery-'+account.id);if(recovery){const b=document.createElement('button');b.type='button';b.textContent='Download previous unsynced copy';b.onclick=()=>{const u=URL.createObjectURL(new Blob([recovery],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='balance-recovery.json';a.click();URL.revokeObjectURL(u)};$('#fields').append(b)}$('#retryCloud').onclick=async()=>{if(confirm('Replace local workspace with cloud copy? Export a backup first.')){try{localStorage.removeItem('balance-pending');await loadCloud(account);$('#modal').close()}catch(e){message(e.message)}}};$('#signout').onclick=async()=>{if(!confirm('Sign out? Export unsynced data first.'))return;ready=false;await client.auth.signOut();localStorage.removeItem('balance-v2');location.reload()};return}
 login()}
 function login(){document.querySelector('header').hidden=true;$('#app').hidden=true;$('#quick').hidden=true;edit('Welcome to Balance',[['email','Email','','email'],['password','Password','','password']],async v=>{try{const {data,error}=await client.auth.signInWithPassword(v);if(error)throw error;await loadCloud(data.user)}catch(e){message(e.message);login();$('#fields').insertAdjacentHTML('beforeend','<p role="alert">'+esc(e.message)+'</p>')}});$('#cancel').hidden=true;$('#modal').addEventListener('cancel',e=>e.preventDefault());$('#fields').insertAdjacentHTML('beforeend','<p>Sign in to your private workspace. Use your Balance email and password.</p>')}
@@ -95,7 +113,7 @@ function renderSpecialty(){
 }
 function polishToday(){const cards=[...document.querySelectorAll('#app .card')];const ritual=cards.find(c=>c.querySelector('h2')?.textContent==='Daily rituals');if(ritual){ritual.classList.add('ritual-card');ritual.querySelectorAll('.check').forEach(b=>{b.setAttribute('aria-label',b.closest('.row')?.querySelector('strong')?.textContent||'Daily ritual');b.setAttribute('aria-pressed',String(b.classList.contains('on')))})}}
 
-function navigate(p,t){page=p;tab=t;location.hash=p.toLowerCase()+(p==='Journey'?'/'+t.toLowerCase():'');render();window.scrollTo(0,0)}function restoreRoute(){const [p,t]=location.hash.slice(1).split('/');page=['Today','Journey','Insights','Inbox'].find(x=>x.toLowerCase()===p)||'Today';tab=['Goals','Academics','DSA','Research','Writing','Career','Custom'].find(x=>x.toLowerCase()===t)||'Goals'}window.addEventListener('hashchange',()=>{restoreRoute();render();window.scrollTo(0,0)});
+function navigate(p,t){page=p;tab=t;location.hash=p.toLowerCase()+(p==='Journey'?'/'+t.toLowerCase():'');render();window.scrollTo(0,0)}function restoreRoute(){const [p,t]=location.hash.slice(1).split('/');page=['Today','Journey','Insights','Inbox'].find(x=>x.toLowerCase()===p)||'Today';tab=['Goals','Academics','DSA','Research','Writing','Career','Custom'].find(x=>x.toLowerCase()===t)||'Goals'}window.addEventListener('hashchange',()=>{restoreRoute();if(ready)render();window.scrollTo(0,0)});
 
 var academicSemester,academicCourse;
 function renderNextPractice(){
